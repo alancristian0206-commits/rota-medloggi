@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Teste — Montar rota por foto ou CSV (Medloggi)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef1f3,#0d1419);--sf:light-dark(#fff,#141d24);--sf2:light-dark(#f4f6f7,#19242d);--ink:light-dark(#12202b,#e5ecf0);--mut:light-dark(#5a6977,#94a4b1);--line:light-dark(#d8dee3,#26343f);--acc:light-dark(#e2761b,#f39a4c);--good:light-dark(#1d7a4b,#4cc38a);--bad:light-dark(#b3261e,#ff7b72);--warn:light-dark(#9a5f06,#e3b04b)}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+header{background:#111;color:#fff;padding:12px 16px}header b{color:var(--acc);font-size:20px}
+.wrap{display:grid;grid-template-columns:380px 1fr;gap:12px;padding:12px;height:calc(100dvh - 54px)}
+@media (width<800px){.wrap{grid-template-columns:1fr;height:auto}#map{height:55vh}}
+.side{display:flex;flex-direction:column;gap:10px;overflow:auto}
+.box{background:var(--sf);border:1px solid var(--line);border-radius:12px;padding:12px}
+.note{color:var(--mut);font-size:13px}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--sf);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-height:42px}
+button{cursor:pointer}.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+label.btn{display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:8px;min-height:42px;cursor:pointer;background:var(--sf);text-align:center;padding:6px}
+label.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+#map{border-radius:12px;border:1px solid var(--line);min-height:300px}
+ol#lista{margin:0;padding:0;list-style:none;display:grid;gap:6px}
+ol#lista li{display:grid;grid-template-columns:30px 1fr auto;gap:8px;align-items:center;padding:8px;border-radius:8px;background:var(--sf2);font-size:14px}
+.n{width:28px;height:28px;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:700;font-size:13px}
+.n.err{background:var(--bad)}.n.wait{background:var(--mut)}
+li .x{min-height:30px;padding:2px 8px}
+#msg{min-height:20px;font-size:13px}
+textarea{width:100%;min-height:70px}
+.pin{background:var(--acc);color:#fff;border-radius:50%;width:26px;height:26px;display:grid;place-items:center;font:700 12px system-ui;border:2px solid #fff;box-shadow:0 1px 4px #0006}
+.pin.base{background:#111}
+</style>
+</head>
+<body>
+<header><b>Medloggi</b> · Teste de montar rota (foto da etiqueta ou CSV)</header>
+<div class="wrap">
+  <div class="side">
+    <div class="box">
+      <b>1. Ponto de saída</b>
+      <button class="pri" onclick="usarLocal()" style="width:100%;margin-top:6px">📍 Usar minha localização atual</button>
+      <p class="note" style="margin:6px 0 4px">Ou digite um endereço de saída:</p>
+      <div class="row"><input id="base" value="Cascavel, PR" aria-label="Endereço de saída"><button onclick="definirBase()" style="flex:0">OK</button></div>
+    </div>
+    <div class="box">
+      <b>2. Adicionar endereços</b>
+      <div class="row" style="margin-top:8px">
+        <label class="btn pri">📷 Foto da etiqueta<input type="file" id="foto" accept="image/*" capture="environment" hidden multiple></label>
+        <label class="btn">📄 Arquivo CSV<input type="file" id="csv" accept=".csv,.txt" hidden></label>
+      </div>
+      <button id="btnCam" style="width:100%;margin-top:8px">🎥 Abrir câmera do computador</button>
+      <div id="camBox" hidden style="margin-top:8px">
+        <video id="video" playsinline muted style="width:100%;border-radius:8px;background:#000"></video>
+        <div class="row" style="margin-top:6px"><button class="pri" id="btnFoto">📸 Tirar foto e ler</button><button id="btnFechar" style="flex:0">✕</button></div>
+      </div>
+      <details id="ocrBox" style="margin-top:8px"><summary class="note">Texto que o sistema leu da última foto</summary><pre id="ocrTxt" style="white-space:pre-wrap;font-size:12px;margin:6px 0 0"></pre></details>
+      <p class="note" style="margin:8px 0 4px">Ou digite um endereço por linha:</p>
+      <textarea id="manual" placeholder="Rua Paraná, 2500, Cascavel PR&#10;Av. Brasil, 5000, Cascavel PR"></textarea>
+      <button onclick="addManual()" style="width:100%;margin-top:6px">Adicionar</button>
+      <div id="msg" role="status"></div>
+    </div>
+    <div class="box">
+      <div class="row" style="align-items:center"><b style="flex:2">3. Paradas (<span id="qt">0</span>)</b><button class="pri" onclick="otimizar()">Ordenar rota</button></div>
+      <p class="note" style="margin:6px 0">Distância estimada: <b id="dist">—</b></p>
+      <ol id="lista"></ol>
+      <div class="row" style="margin-top:8px"><button onclick="abrirMaps()">Abrir no Google Maps</button><button onclick="limpar()">Limpar</button></div>
+    </div>
+    <p class="note">Teste: a leitura da foto é feita no próprio computador (Tesseract) e os endereços são achados no mapa pelo OpenStreetMap, os dois gratuitos. No sistema final dá para usar a IA do Claude para ler etiquetas com muito mais precisão.</p>
+  </div>
+  <div id="map"></div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const map=L.map('map').setView([-24.9555,-53.4552],13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+let base=null,baseMk=null,paradas=[],linha=null,fila=Promise.resolve();
+const msg=(t,c)=>{$('msg').textContent=t;$('msg').style.color=c||''};
+const icone=(t,cls)=>L.divIcon({className:'',html:`<div class="pin ${cls||''}">${t}</div>`,iconSize:[26,26],iconAnchor:[13,13]});
+
+// Geocodificação gratuita (OpenStreetMap / Nominatim): 1 pedido por segundo
+const espera=ms=>new Promise(r=>setTimeout(r,ms));
+function geocode(q){
+  fila=fila.then(async()=>{await espera(1100);
+    const r=await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=br&q='+encodeURIComponent(q),{headers:{'Accept-Language':'pt-BR'}});
+    const j=await r.json();return j[0]?{lat:+j[0].lat,lon:+j[0].lon,nome:j[0].display_name}:null});
+  return fila;
+}
+async function definirBase(){msg('Procurando ponto de saída…');const g=await geocode($('base').value).catch(()=>null);
+  if(!g)return msg('Não achei o ponto de saída.','var(--bad)');
+  marcarBase(g,'Saída');msg('')}
+
+async function addEndereco(texto,origem){
+  texto=texto.replace(/\s+/g,' ').trim();if(texto.length<6)return;
+  const p={texto,origem,status:'wait'};paradas.push(p);render();
+  try{let g=await geocode(texto);
+    if(!g){const cep=texto.match(/\d{5}-?\d{3}/);if(cep)g=await geocode(cep[0]);}   // tenta só pelo CEP
+    if(!g){const cid=texto.split(',').slice(-2).join(',');g=null}
+    if(g){Object.assign(p,g,{status:'ok'})}else p.status='err';
+  }catch{p.status='err'}
+  render();desenhar();
+}
+
+// Foto da etiqueta -> melhora a imagem -> texto -> endereço
+async function preparar(src){ // aumenta, deixa cinza e com mais contraste: ajuda a leitura
+  const img=await createImageBitmap(src);const esc=Math.min(2.5,2000/Math.max(img.width,img.height));
+  const c=document.createElement('canvas');c.width=img.width*esc;c.height=img.height*esc;const x=c.getContext('2d');
+  x.drawImage(img,0,0,c.width,c.height);const d=x.getImageData(0,0,c.width,c.height),p=d.data;
+  for(let i=0;i<p.length;i+=4){let g=.299*p[i]+.587*p[i+1]+.114*p[i+2];g=g>150?255:g<90?0:(g-90)*4.25;p[i]=p[i+1]=p[i+2]=g}
+  x.putImageData(d,0,0);return c;
+}
+async function lerImagem(src){
+  if(typeof Tesseract==='undefined')return msg('O leitor de fotos não carregou. Confira se o computador está com internet e abra o arquivo de novo.','var(--bad)');
+  msg('Lendo a etiqueta… (a primeira vez baixa o leitor, pode levar até 1 minuto)');
+  try{const img=await preparar(src);const {data}=await Tesseract.recognize(img,'por');
+    $('ocrTxt').textContent=data.text.trim()||'(nada lido)';
+    const end=extrairEndereco(data.text);
+    if(end){msg('Endereço lido: '+end,'var(--good)');addEndereco(end,'foto')}
+    else{$('ocrBox').open=true;msg('Não achei o endereço na foto. O texto lido está abaixo: corrija na caixa "digite um endereço" e clique em Adicionar.','var(--warn)');$('manual').value=data.text.trim()}
+  }catch(err){msg('Erro ao ler a foto: '+(err&&err.message||err),'var(--bad)')}
+}
+$('foto').onchange=async e=>{for(const f of e.target.files)await lerImagem(f);e.target.value=''};
+let stream=null;
+$('btnCam').onclick=async()=>{
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
+    $('video').srcObject=stream;await $('video').play();$('camBox').hidden=false;$('btnCam').hidden=true}
+  catch(err){msg('Não consegui abrir a câmera ('+(err&&err.name||'erro')+'). Clique no cadeado ao lado do endereço no Chrome, permita a Câmera e tente de novo.','var(--bad)')}
+};
+$('btnFechar').onclick=()=>{stream&&stream.getTracks().forEach(t=>t.stop());$('camBox').hidden=true;$('btnCam').hidden=false};
+$('btnFoto').onclick=()=>{const v=$('video'),c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);lerImagem(c)};
+function extrairEndereco(t){
+  const L=t.split('\n').map(s=>s.trim()).filter(Boolean);
+  const i=L.findIndex(l=>/\b(rua|r\.|av\.?|avenida|travessa|tv\.|rodovia|estrada|alameda|al\.)\b/i.test(l));
+  if(i<0){ // sem "Rua/Av": tenta a linha "Endereço:" ou as linhas antes do CEP
+    const j=L.findIndex(l=>/endere[cç]o/i.test(l));if(j>=0){const e=L[j].replace(/.*endere[cç]o\s*:?\s*/i,'')||L[j+1]||'';return (e+' '+(L[j+1]||'')).trim()}
+    const k=L.findIndex(l=>/\d{5}-?\d{3}/.test(l));if(k>0)return L.slice(Math.max(0,k-2),k+1).join(', ');
+    return null}
+  let end=L[i];
+  const resto=L.slice(i+1,i+4).join(' ');
+  const cep=(t.match(/\d{5}-?\d{3}/)||[])[0];
+  const cid=(resto.match(/([A-Za-zÀ-ú\s]+)\s*[-\/]\s*(PR|SC|SP|RS|MS|MT|GO|MG|RJ)\b/)||[])[0];
+  if(cid)end+=', '+cid;else if(cep)end+=', '+cep;
+  return end;
+}
+
+// CSV: aceita coluna "endereco" (e opcional "cidade", "cep") ou "lat"/"lon"
+$('csv').onchange=async e=>{const f=e.target.files[0];if(!f)return;const txt=await f.text();e.target.value='';
+  const sep=txt.split('\n')[0].includes(';')?';':',';
+  const rows=txt.split(/\r?\n/).filter(l=>l.trim()).map(l=>l.split(sep).map(c=>c.replace(/^"|"$/g,'').trim()));
+  const h=rows[0].map(c=>c.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''));
+  const ix=k=>h.findIndex(c=>c.includes(k));
+  const iE=ix('endereco')>=0?ix('endereco'):ix('logradouro'),iC=ix('cidade'),iP=ix('cep'),iLat=ix('lat'),iLon=ix('lon')>=0?ix('lon'):ix('lng');
+  const dados=rows.slice(1);
+  if(iE<0&&(iLat<0||iLon<0))return msg('O CSV precisa de uma coluna "endereco" (ou "lat" e "lon").','var(--bad)');
+  msg(`Importando ${dados.length} endereços…`);
+  for(const r of dados){
+    if(iLat>=0&&iLon>=0&&r[iLat]&&r[iLon]){paradas.push({texto:r[iE]||`${r[iLat]}, ${r[iLon]}`,lat:+r[iLat].replace(',','.'),lon:+r[iLon].replace(',','.'),status:'ok',origem:'csv'});continue}
+    addEndereco([r[iE],iC>=0?r[iC]:'',iP>=0?r[iP]:''].filter(Boolean).join(', '),'csv');
+  }
+  render();desenhar();
+};
+function addManual(){$('manual').value.split('\n').forEach(l=>addEndereco(l,'manual'));$('manual').value=''}
+
+// Ordenar: vizinho mais próximo + melhoria 2-opt (no sistema final: VROOM)
+const R=6371,rad=x=>x*Math.PI/180;
+function dKm(a,b){const dLa=rad(b.lat-a.lat),dLo=rad(b.lon-a.lon);const h=Math.sin(dLa/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLo/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+function total(rota,ini){let t=0,p=ini;for(const x of rota){if(p)t+=dKm(p,x);p=x}return t}
+function otimizar(){
+  const ok=paradas.filter(p=>p.status==='ok'),resto=paradas.filter(p=>p.status!=='ok');
+  if(ok.length<2)return msg('Preciso de pelo menos 2 endereços encontrados.','var(--warn)');
+  let atual=base||ok[0],rota=[],pend=[...ok];
+  while(pend.length){let bi=0,bd=1e9;pend.forEach((p,i)=>{const d=dKm(atual,p);if(d<bd){bd=d;bi=i}});atual=pend.splice(bi,1)[0];rota.push(atual)}
+  let melhorou=true;while(melhorou){melhorou=false;
+    for(let i=0;i<rota.length-1;i++)for(let k=i+1;k<rota.length;k++){const nova=[...rota.slice(0,i),...rota.slice(i,k+1).reverse(),...rota.slice(k+1)];
+      if(total(nova,base)<total(rota,base)-1e-6){rota=nova;melhorou=true}}}
+  paradas=[...rota,...resto];render();desenhar();msg('Rota ordenada.','var(--good)');
+}
+function render(){
+  $('qt').textContent=paradas.length;let k=0;
+  $('lista').innerHTML=paradas.map((p,i)=>{const n=p.status==='ok'?++k:'';return `<li><div class="n ${p.status==='err'?'err':p.status==='wait'?'wait':''}">${p.status==='ok'?n:p.status==='err'?'!':'…'}</div>
+    <div>${p.texto}<br><span class="note">${p.status==='err'?'não achei no mapa: corrija e adicione de novo':p.status==='wait'?'procurando…':(p.origem==='foto'?'📷 da foto':p.origem==='csv'?'📄 do CSV':'✍️ digitado')}</span></div>
+    <button class="x" onclick="remover(${i})" aria-label="Remover">✕</button></li>`}).join('')||'<li style="grid-template-columns:1fr" class="note">Nenhuma parada ainda.</li>';
+  const ok=paradas.filter(p=>p.status==='ok');$('dist').textContent=ok.length>1?total(ok,base).toFixed(1).replace('.',',')+' km em linha reta':'—';
+}
+let mks=[];
+function desenhar(){mks.forEach(m=>m.remove());mks=[];linha&&linha.remove();
+  const ok=paradas.filter(p=>p.status==='ok');
+  ok.forEach((p,i)=>mks.push(L.marker([p.lat,p.lon],{icon:icone(i+1)}).addTo(map).bindPopup(`${i+1}. ${p.texto}`)));
+  const pts=[...(base?[[base.lat,base.lon]]:[]),...ok.map(p=>[p.lat,p.lon])];
+  if(pts.length>1){linha=L.polyline(pts,{color:'#e2761b',weight:3,dashArray:'6 6'}).addTo(map);map.fitBounds(linha.getBounds(),{padding:[30,30]})}
+}
+function remover(i){paradas.splice(i,1);render();desenhar()}
+function limpar(){paradas=[];render();desenhar();msg('')}
+function abrirMaps(){const ok=paradas.filter(p=>p.status==='ok');if(!ok.length)return;
+  const pts=ok.slice(0,10).map(p=>`${p.lat},${p.lon}`);   // o Google Maps aceita até ~10 paradas por link
+  const url='https://www.google.com/maps/dir/'+(base?`${base.lat},${base.lon}/`:'')+pts.join('/');
+  window.open(url,'_blank');if(ok.length>10)msg('O Google Maps abre até 10 paradas por vez. No app final ele vai de 10 em 10.','var(--warn)')}
+function marcarBase(g,nome){base=g;baseMk&&baseMk.remove();baseMk=L.marker([g.lat,g.lon],{icon:icone('📍','base')}).addTo(map).bindPopup(nome);map.setView([g.lat,g.lon],14);desenhar()}
+function usarLocal(silencioso){
+  if(!navigator.geolocation){if(!silencioso)msg('Este navegador não informa a localização.','var(--bad)');return definirBase()}
+  if(!silencioso)msg('Pegando sua localização…');
+  navigator.geolocation.getCurrentPosition(p=>{marcarBase({lat:p.coords.latitude,lon:p.coords.longitude},'Você está aqui');$('base').value='Minha localização';msg('Saída: sua localização atual.','var(--good)')},
+    err=>{msg(err.code===1?'Localização bloqueada. Permita a localização para este site no navegador, ou digite o endereço de saída.':'Não consegui pegar a localização. Digite o endereço de saída.','var(--warn)');if(!base)definirBase()},
+    {enableHighAccuracy:true,timeout:15000,maximumAge:60000});
+}
+render();usarLocal(true);
+</script>
+</body>
+</html>
